@@ -200,8 +200,30 @@ def load_model(model_name: str):
     torch._dynamo.config.suppress_errors = True 
     torch._dynamo.config.disable = True
 
+    model_id = model_name
+    try:
+        import json
+        import torch
+        if torch.cuda.is_available() and "T4" in torch.cuda.get_device_name(0):
+            from huggingface_hub import snapshot_download
+            local_dir = Path(snapshot_download(model_name))
+            cfg_path = local_dir / "config.json"
+            if cfg_path.exists():
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                changed = False
+                for key in ("dtype", "torch_dtype"):
+                    if cfg.get(key) == "bfloat16":
+                        cfg[key] = "float16"
+                        changed = True
+                if changed:
+                    real_cfg = cfg_path.resolve()
+                    real_cfg.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+            model_id = str(local_dir)
+    except Exception:
+        model_id = model_name
+
     model = VoxCPM.from_pretrained(
-        hf_model_id = model_name, 
+        hf_model_id = model_id, 
         load_denoiser = True, 
         optimize = False, 
         device = "auto"
@@ -220,8 +242,9 @@ def generate_sound(styled_piece: str, voice_sample: str, model):
     sound_piece = model.generate(
         text = styled_piece, 
         reference_wav_path=voice_sample, 
+        denoise = True,
         cfg_value=2.0, 
-        inference_timesteps=10, 
+        inference_timesteps=20, 
         retry_badcase = True
     )
     return sound_piece
@@ -276,6 +299,7 @@ def main():
 
     voice_sample = load_voice_sample(voice_sample_path)
     model =load_model("openbmb/VoxCPM2")
+    sample_rate = getattr(getattr(model, "tts_model", None), "sample_rate", 48000)
 
     sound_pieces = [] 
 
@@ -283,15 +307,19 @@ def main():
         styled_piece = add_style(input_piece, style = "slow, calm, polite tone")
         sound_piece = generate_sound(styled_piece, voice_sample, model)
 
-        save_sound(sound_piece, output_path = Path(args.output_dir) / f"sound_piece_{index}.wav")
+        save_sound(
+            sound_piece,
+            output_path = Path(args.output_dir) / f"sound_piece_{index}.wav",
+            sample_rate = sample_rate,
+        )
         sound_pieces.append(sound_piece)
 
     full_sound = join_sound_pieces(
         sound_pieces,
-        sample_rate = 48000,
+        sample_rate = sample_rate,
         pause_seconds = 0.25
     )
-    save_sound(full_sound, Path(args.output_dir) / "full_output.wav")
+    save_sound(full_sound, Path(args.output_dir) / "full_output.wav", sample_rate = sample_rate)
 
 if __name__ == "__main__":
     main()

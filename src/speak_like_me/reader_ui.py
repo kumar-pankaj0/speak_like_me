@@ -13,6 +13,7 @@ Hardened for Termux, SSH, and tmux:
 
 import os
 import re
+import select
 import shutil
 import signal
 import sys
@@ -259,7 +260,28 @@ def prompt_input(message: str = "Paste text, a file path, or a web link") -> str
     sys.stdout.flush()
 
     try:
-        user_value = input()
+        first_line = input()
+        lines_collected = [first_line]
+
+        # Capture any remaining lines from a multi-line paste so nothing spills onto the terminal
+        if sys.stdin.isatty():
+            fd = sys.stdin.fileno()
+            extra_chunks: list[bytes] = []
+            while True:
+                ready, _, _ = select.select([fd], [], [], 0.15)
+                if not ready:
+                    break
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                extra_chunks.append(chunk)
+            if extra_chunks:
+                extra_text = b"".join(extra_chunks).decode("utf-8", errors="ignore")
+                extra_text = extra_text.replace("\r\n", "\n").replace("\r", "\n")
+                lines_collected.append(extra_text)
+
+        user_value = "\n".join(lines_collected)
+        user_value = user_value.replace("\x1b[200~", "").replace("\x1b[201~", "")
     except (EOFError, KeyboardInterrupt):
         user_value = ""
     finally:
@@ -267,6 +289,32 @@ def prompt_input(message: str = "Paste text, a file path, or a web link") -> str
         sys.stdout.flush()
 
     return user_value.strip()
+
+
+def read_key() -> str:
+    """Read one single key press (lowercase) without cluttering the screen."""
+    if not sys.stdin.isatty():
+        try:
+            line = input().strip().lower()
+            return line[:1] if line else "q"
+        except (EOFError, KeyboardInterrupt):
+            return "q"
+
+    import termios
+    import tty
+
+    fd = sys.stdin.fileno()
+    old_settings = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        ch = sys.stdin.read(1)
+        if ch == "\x03":  # Ctrl+C
+            return "q"
+        return ch.lower()
+    except (EOFError, KeyboardInterrupt):
+        return "q"
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
 
 
 class ReaderUI:
