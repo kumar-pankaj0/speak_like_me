@@ -2,6 +2,7 @@ from pathlib import Path
 import argparse
 import numpy
 import trafilatura
+import torch
 import torch._dynamo
 import soundfile
 from voxcpm import VoxCPM
@@ -203,7 +204,6 @@ def load_model(model_name: str):
     model_id = model_name
     try:
         import json
-        import torch
         if torch.cuda.is_available() and "T4" in torch.cuda.get_device_name(0):
             from huggingface_hub import snapshot_download
             local_dir = Path(snapshot_download(model_name))
